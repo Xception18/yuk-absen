@@ -1,8 +1,9 @@
+import { withLog } from "../lib/withLog.js";
 import { NARADAYA_URL, backendHeaders, getTokenFromAuth, json, preflight } from "../lib/common.js";
 
 export const config = { runtime: "edge" };
 
-export default async function handler(req) {
+async function handler(req) {
   if (req.method === "OPTIONS") return preflight();
 
   const token = getTokenFromAuth(req);
@@ -16,3 +17,5 @@ export default async function handler(req) {
   const data = await res.json().catch(() => null);
   return json(data, res.status);
 }
+
+export default withLog("/api/hari-ini", handler);

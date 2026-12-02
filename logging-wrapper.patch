@@ -1,0 +1,421 @@
+--- a/api/login.js
++++ b/api/login.js
+@@ -1,43 +1,48 @@
++import { withLog } from "../lib/withLog.js";
+ import { NARADAYA_URL, checkRateLimit, getClientIp, json, preflight } from "../lib/common.js";
+ 
+ export const config = { runtime: "edge" };
+ 
+-export default async function handler(req) {
+-  if (req.method === "OPTIONS") return preflight();
+-
++// Isi asli handler. `entry` diisi bertahap supaya log [LOGIN] di bawah memuat
++// apa pun yang sudah diketahui, di jalur mana pun request berhenti.
++async function loginInner(req, entry) {
+   // ponytail: rate limit login attempts (prevent brute force)
+-  const ip = getClientIp(req);
+-  if (!checkRateLimit(ip, "login")) {
++  if (!checkRateLimit(entry.ip, "login")) {
++    entry.outcome = "rate_limited";
+     return json({ error: "Too many requests" }, 429);
+   }
+ 
+   const body = await req.json();
++  entry.username = body.login; // password sengaja tidak pernah dicatat
++
+   const res = await fetch(`${NARADAYA_URL}/api/v1/auth/login`, {
+     method: "POST",
+     headers: { "Content-Type": "application/x-www-form-urlencoded" },
+     body: new URLSearchParams({ login: body.login, password: body.password }),
+   });
++  entry.backend_http_status = res.status;
+ 
+   let data;
+   try {
+     data = await res.json();
+   } catch {
++    entry.outcome = "backend_error";
+     return json({ error: "Backend error" }, 502);
+   }
+ 
++  entry.status = data.status;
++  entry.has_access_token = !!data.access_token;
++  entry.has_refresh_token = !!data.refresh_token;
++  entry.nama = data.data?.nama_karyawan;
++  entry.unit = data.data?.unit_kerja;
++  entry.penugasan = data.data?.penugasan;
++
+   if (!res.ok) {
++    entry.outcome = "failed";
+     return json(data, res.status);
+   }
+ 
+-  console.log("[LOGIN]", {
+-    status: data.status,
+-    has_access_token: !!data.access_token,
+-    has_refresh_token: !!data.refresh_token,
+-    username: body.login,
+-    nama: data.data?.nama_karyawan,
+-    unit: data.data?.unit_kerja,
+-    penugasan: data.data?.penugasan,
+-  });
++  entry.outcome = "success";
+ 
+   const headers = { "Content-Type": "application/json" };
+   const cookies = res.headers.get("set-cookie");
+@@ -45,3 +50,20 @@
+ 
+   return new Response(JSON.stringify(data), { headers });
+ }
++
++async function handler(req) {
++  if (req.method === "OPTIONS") return preflight();
++
++  const entry = { outcome: "exception", ip: getClientIp(req) };
++  let res;
++  try {
++    res = await loginInner(req, entry);
++    return res;
++  } finally {
++    // Dijalankan untuk sukses, 401/429/502, maupun exception.
++    entry.http_status = res?.status ?? 500;
++    (entry.http_status >= 400 ? console.warn : console.log)("[LOGIN]", entry);
++  }
++}
++
++export default withLog("/api/login", handler);
+--- a/api/absen.js
++++ b/api/absen.js
+@@ -1,3 +1,4 @@
++import { withLog } from "../lib/withLog.js";
+ import {
+   NARADAYA_URL,
+   backendHeaders,
+@@ -11,12 +12,12 @@
+ 
+ export const config = { runtime: "edge" };
+ 
+-export default async function handler(req) {
+-  if (req.method === "OPTIONS") return preflight();
+-
++// Isi asli handler. `entry` diisi bertahap supaya log [ABSEN] di bawah memuat
++// apa pun yang sudah diketahui, di jalur mana pun request berhenti.
++async function absenInner(req, entry) {
+   // ponytail: rate limit absen (prevent spam)
+-  const ip = getClientIp(req);
+-  if (!checkRateLimit(ip, "absen")) {
++  if (!checkRateLimit(entry.ip, "absen")) {
++    entry.outcome = "rate_limited";
+     return json({ error: "Too many requests" }, 429);
+   }
+ 
+@@ -26,7 +27,22 @@
+   const lat = body.get("latitude");
+   const lon = body.get("longitude");
+ 
++  // Identitas dari payload JWT (token itu sendiri tidak dicatat)
++  const userInfo = (token && decodeJWT(token)) || {};
++  Object.assign(entry, {
++    user_id: userInfo.id || userInfo.user_id || body.get("user_id"),
++    username: userInfo.username || body.get("username"),
++    nama: userInfo.nama_karyawan || body.get("nama"),
++    unit: userInfo.unit_kerja || body.get("unit"),
++    penugasan: userInfo.penugasan || body.get("penugasan"),
++    jabatan: userInfo.jabatan || body.get("jabatan"),
++    no_hp: userInfo.no_hp || body.get("no_hp"),
++    latitude: lat,
++    longitude: lon,
++  });
++
+   if (!token || !lat || !lon || !foto) {
++    entry.outcome = "missing_fields";
+     return json({ error: "Missing fields" }, 400);
+   }
+ 
+@@ -34,11 +50,13 @@
+   const latNum = Number(lat);
+   const lonNum = Number(lon);
+   if (isNaN(latNum) || isNaN(lonNum) || latNum < -90 || latNum > 90 || lonNum < -180 || lonNum > 180) {
++    entry.outcome = "invalid_coordinates";
+     return json({ error: "Invalid coordinates" }, 400);
+   }
+ 
+   // ponytail: validate file size (5MB limit)
+   if (foto.size > 5 * 1024 * 1024) {
++    entry.outcome = "file_too_large";
+     return json({ error: "File too large (max 5MB)" }, 400);
+   }
+ 
+@@ -69,23 +87,11 @@
+     // Response not JSON
+   }
+ 
+-  // Get user info from token payload
+-  const userInfo = decodeJWT(token) || {};
+-  console.log("[ABSEN]", {
+-    status: res.status,
+-    user_id: userInfo.id || userInfo.user_id || body.get("user_id"),
+-    username: userInfo.username || body.get("username"),
+-    nama: userInfo.nama_karyawan || body.get("nama"),
+-    unit: userInfo.unit_kerja || body.get("unit"),
+-    penugasan: userInfo.penugasan || body.get("penugasan"),
+-    jabatan: userInfo.jabatan || body.get("jabatan"),
+-    no_hp: userInfo.no_hp || body.get("no_hp"),
+-    latitude: lat,
+-    longitude: lon,
+-    response_status: parsedResponse.status,
+-    keterangan: parsedResponse.keterangan,
+-    detail: parsedResponse.detail, // ponytail: include API detail field
+-  });
++  entry.outcome = res.ok ? "success" : "backend_rejected";
++  entry.status = res.status;
++  entry.response_status = parsedResponse.status;
++  entry.keterangan = parsedResponse.keterangan;
++  entry.detail = parsedResponse.detail; // ponytail: include API detail field
+ 
+   return new Response(
+     JSON.stringify({
+@@ -95,3 +101,20 @@
+     { headers: { "Content-Type": "application/json" } }
+   );
+ }
++
++async function handler(req) {
++  if (req.method === "OPTIONS") return preflight();
++
++  const entry = { outcome: "exception", ip: getClientIp(req) };
++  let res;
++  try {
++    res = await absenInner(req, entry);
++    return res;
++  } finally {
++    // Dijalankan untuk sukses, 400/429, error backend, maupun exception.
++    entry.http_status = res?.status ?? 500;
++    (entry.http_status >= 400 ? console.warn : console.log)("[ABSEN]", entry);
++  }
++}
++
++export default withLog("/api/absen", handler);
+--- a/api/hari-ini.js
++++ b/api/hari-ini.js
+@@ -1,8 +1,9 @@
++import { withLog } from "../lib/withLog.js";
+ import { NARADAYA_URL, backendHeaders, getTokenFromAuth, json, preflight } from "../lib/common.js";
+ 
+ export const config = { runtime: "edge" };
+ 
+-export default async function handler(req) {
++async function handler(req) {
+   if (req.method === "OPTIONS") return preflight();
+ 
+   const token = getTokenFromAuth(req);
+@@ -16,3 +17,5 @@
+   const data = await res.json().catch(() => null);
+   return json(data, res.status);
+ }
++
++export default withLog("/api/hari-ini", handler);
+--- a/api/status.js
++++ b/api/status.js
+@@ -1,8 +1,9 @@
++import { withLog } from "../lib/withLog.js";
+ import { NARADAYA_URL, backendHeaders, getTokenFromAuth, json, preflight } from "../lib/common.js";
+ 
+ export const config = { runtime: "edge" };
+ 
+-export default async function handler(req) {
++async function handler(req) {
+   if (req.method === "OPTIONS") return preflight();
+ 
+   const token = getTokenFromAuth(req);
+@@ -19,3 +20,5 @@
+   const data = await res.json().catch(() => null);
+   return json(data, res.status);
+ }
++
++export default withLog("/api/status", handler);
+--- a/api/profile.js
++++ b/api/profile.js
+@@ -1,9 +1,10 @@
++import { withLog } from "../lib/withLog.js";
+ import { NARADAYA_URL, backendHeaders, getTokenFromAuth, json, preflight } from "../lib/common.js";
+ 
+ export const config = { runtime: "edge" };
+ 
+ // User profile endpoint
+-export default async function handler(req) {
++async function handler(req) {
+   if (req.method === "OPTIONS") return preflight();
+ 
+   const token = getTokenFromAuth(req);
+@@ -17,3 +18,5 @@
+   const data = await res.json().catch(() => null);
+   return json(data, res.status);
+ }
++
++export default withLog("/api/profile", handler);
+--- a/api/refresh.js
++++ b/api/refresh.js
+@@ -1,9 +1,10 @@
++import { withLog } from "../lib/withLog.js";
+ import { NARADAYA_URL, json, preflight } from "../lib/common.js";
+ 
+ export const config = { runtime: "edge" };
+ 
+ // Refresh token endpoint
+-export default async function handler(req) {
++async function handler(req) {
+   if (req.method === "OPTIONS") return preflight();
+ 
+   const { refresh_token } = await req.json().catch(() => ({}));
+@@ -30,3 +31,5 @@
+   }
+   return json(data, res.status);
+ }
++
++export default withLog("/api/refresh", handler);
+--- a/api/notfound.js
++++ b/api/notfound.js
+@@ -1,6 +1,9 @@
++import { withLog } from "../lib/withLog.js";
+ export const config = { runtime: "edge" };
+ 
+ // ponytail: bypass apple-touch-icon dan /favicon.ico (sama seperti worker: plain 404)
+-export default function handler() {
++function handler() {
+   return new Response("Not Found", { status: 404 });
+ }
++
++export default withLog("/api/notfound", handler);
+--- a/api/maintenance.js
++++ b/api/maintenance.js
+@@ -1,3 +1,4 @@
++import { withLog } from "../lib/withLog.js";
+ // Halaman maintenance (HTML identik dengan worker.js). Aktifkan lewat vercel.maintenance.json (lihat README).
+ export const config = { runtime: 'edge' };
+ 
+@@ -70,7 +71,7 @@
+   
+ </body></html>`;
+ 
+-export default function handler(req) {
++function handler(req) {
+   const path = new URL(req.url).pathname;
+ 
+   // Health check endpoint (sama seperti worker)
+@@ -91,3 +92,5 @@
+     headers: { 'Content-Type': 'text/html; charset=utf-8' }
+   });
+ }
++
++export default withLog("/api/maintenance", handler);
+--- a/api/index.js
++++ /dev/null
+@@ -1,50 +0,0 @@
+-import "./_logger.js";
+-
+-// Contoh penerapan di dalam handler endpoint api/index.js:
+-export default async function handler(req, res) {
+-  const url = new URL(req.url, `http://${req.headers.host}`);
+-  const pathname = url.pathname;
+-
+-  try {
+-    // 1. Contoh pada endpoint /api/login
+-    if (pathname === "/api/login" && req.method === "POST") {
+-      // ... proses autentikasi ke Naradaya ...
+-      logger.info("Login berhasil", {
+-        endpoint: "/api/login",
+-        username: req.body?.username || "unknown",
+-      });
+-      // return res.status(200).json(...);
+-    }
+-
+-    // 2. Contoh pada endpoint /api/absen (geocoding + hit API absensi)
+-    if (pathname === "/api/absen" && req.method === "POST") {
+-      // ... proses reverse geocoding Nominatim & submit absensi ...
+-      logger.info("Submit absensi diproses", {
+-        endpoint: "/api/absen",
+-        tipe: req.body?.tipe, // mis. masuk / pulang
+-        status: "success",
+-      });
+-      // return res.status(200).json(...);
+-    }
+-
+-    // 3. Contoh pada endpoint /api/refresh
+-    if (pathname === "/api/refresh" && req.method === "POST") {
+-      logger.info("Refresh token dieksekusi", {
+-        endpoint: "/api/refresh",
+-      });
+-    }
+-
+-    // ... handler endpoint lainnya (/api/status, /api/hari-ini, /api/profile, /health)
+-  } catch (error) {
+-    logger.error("Terjadi kesalahan pada serverless function", {
+-      endpoint: pathname,
+-      method: req.method,
+-      error,
+-    });
+-
+-    return res.status(500).json({
+-      success: false,
+-      message: "Internal Server Error",
+-    });
+-  }
+-}
+\ No newline at end of file
+--- /dev/null
++++ b/lib/withLog.js
+@@ -0,0 +1,53 @@
++// Wrapper log akses untuk semua endpoint API.
++// Satu entri log per request, dikirim di blok `finally`, jadi tercatat untuk semua jalur:
++// sukses, early return (400/401/429/...), maupun exception.
++import "../api/_logger.js"; // memasang monkey-patch console.* -> Cloudflare Worker
++import { getClientIp } from "./common.js";
++
++function pickLogger(status) {
++  if (status >= 500) return console.error;
++  if (status >= 400) return console.warn;
++  return console.log;
++}
++
++export function withLog(endpoint, handler) {
++  return async function wrapped(req, ...rest) {
++    const startedAt = Date.now();
++    let status = 500;
++    let error = null;
++
++    try {
++      const res = await handler(req, ...rest);
++      status = res?.status ?? 200;
++      return res;
++    } catch (err) {
++      // Exception yang lolos dari handler: catat, lalu balas JSON 500 yang rapi.
++      error = err;
++      status = 500;
++      return new Response(JSON.stringify({ error: "Internal server error" }), {
++        status: 500,
++        headers: { "Content-Type": "application/json" },
++      });
++    } finally {
++      // Logging tidak boleh pernah merusak response.
++      try {
++        const entry = {
++          endpoint,
++          method: req.method,
++          path: new URL(req.url).pathname, // tanpa query string
++          status,
++          duration_ms: Date.now() - startedAt,
++          ip: getClientIp(req),
++          vercel_id: req.headers.get("x-vercel-id"),
++        };
++        if (error) {
++          entry.error = String(error?.message ?? error);
++          entry.stack = error?.stack?.split("\n").slice(0, 5).join("\n");
++        }
++        pickLogger(status)("[API]", entry);
++      } catch {
++        // abaikan
++      }
++    }
++  };
++}

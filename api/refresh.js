@@ -1,9 +1,10 @@
+import { withLog } from "../lib/withLog.js";
 import { NARADAYA_URL, json, preflight } from "../lib/common.js";
 
 export const config = { runtime: "edge" };
 
 // Refresh token endpoint
-export default async function handler(req) {
+async function handler(req) {
   if (req.method === "OPTIONS") return preflight();
 
   const { refresh_token } = await req.json().catch(() => ({}));
@@ -30,3 +31,5 @@ export default async function handler(req) {
   }
   return json(data, res.status);
 }
+
+export default withLog("/api/refresh", handler);

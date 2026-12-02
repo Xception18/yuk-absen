@@ -1,3 +1,4 @@
+import { withLog } from "../lib/withLog.js";
 import {
   NARADAYA_URL,
   backendHeaders,
@@ -11,12 +12,12 @@ import {
 
 export const config = { runtime: "edge" };
 
-export default async function handler(req) {
-  if (req.method === "OPTIONS") return preflight();
-
+// Isi asli handler. `entry` diisi bertahap supaya log [ABSEN] di bawah memuat
+// apa pun yang sudah diketahui, di jalur mana pun request berhenti.
+async function absenInner(req, entry) {
   // ponytail: rate limit absen (prevent spam)
-  const ip = getClientIp(req);
-  if (!checkRateLimit(ip, "absen")) {
+  if (!checkRateLimit(entry.ip, "absen")) {
+    entry.outcome = "rate_limited";
     return json({ error: "Too many requests" }, 429);
   }
 
@@ -26,7 +27,22 @@ export default async function handler(req) {
   const lat = body.get("latitude");
   const lon = body.get("longitude");
 
+  // Identitas dari payload JWT (token itu sendiri tidak dicatat)
+  const userInfo = (token && decodeJWT(token)) || {};
+  Object.assign(entry, {
+    user_id: userInfo.id || userInfo.user_id || body.get("user_id"),
+    username: userInfo.username || body.get("username"),
+    nama: userInfo.nama_karyawan || body.get("nama"),
+    unit: userInfo.unit_kerja || body.get("unit"),
+    penugasan: userInfo.penugasan || body.get("penugasan"),
+    jabatan: userInfo.jabatan || body.get("jabatan"),
+    no_hp: userInfo.no_hp || body.get("no_hp"),
+    latitude: lat,
+    longitude: lon,
+  });
+
   if (!token || !lat || !lon || !foto) {
+    entry.outcome = "missing_fields";
     return json({ error: "Missing fields" }, 400);
   }
 
@@ -34,11 +50,13 @@ export default async function handler(req) {
   const latNum = Number(lat);
   const lonNum = Number(lon);
   if (isNaN(latNum) || isNaN(lonNum) || latNum < -90 || latNum > 90 || lonNum < -180 || lonNum > 180) {
+    entry.outcome = "invalid_coordinates";
     return json({ error: "Invalid coordinates" }, 400);
   }
 
   // ponytail: validate file size (5MB limit)
   if (foto.size > 5 * 1024 * 1024) {
+    entry.outcome = "file_too_large";
     return json({ error: "File too large (max 5MB)" }, 400);
   }
 
@@ -69,23 +87,11 @@ export default async function handler(req) {
     // Response not JSON
   }
 
-  // Get user info from token payload
-  const userInfo = decodeJWT(token) || {};
-  console.log("[ABSEN]", {
-    status: res.status,
-    user_id: userInfo.id || userInfo.user_id || body.get("user_id"),
-    username: userInfo.username || body.get("username"),
-    nama: userInfo.nama_karyawan || body.get("nama"),
-    unit: userInfo.unit_kerja || body.get("unit"),
-    penugasan: userInfo.penugasan || body.get("penugasan"),
-    jabatan: userInfo.jabatan || body.get("jabatan"),
-    no_hp: userInfo.no_hp || body.get("no_hp"),
-    latitude: lat,
-    longitude: lon,
-    response_status: parsedResponse.status,
-    keterangan: parsedResponse.keterangan,
-    detail: parsedResponse.detail, // ponytail: include API detail field
-  });
+  entry.outcome = res.ok ? "success" : "backend_rejected";
+  entry.status = res.status;
+  entry.response_status = parsedResponse.status;
+  entry.keterangan = parsedResponse.keterangan;
+  entry.detail = parsedResponse.detail; // ponytail: include API detail field
 
   return new Response(
     JSON.stringify({
@@ -95,3 +101,20 @@ export default async function handler(req) {
     { headers: { "Content-Type": "application/json" } }
   );
 }
+
+async function handler(req) {
+  if (req.method === "OPTIONS") return preflight();
+
+  const entry = { outcome: "exception", ip: getClientIp(req) };
+  let res;
+  try {
+    res = await absenInner(req, entry);
+    return res;
+  } finally {
+    // Dijalankan untuk sukses, 400/429, error backend, maupun exception.
+    entry.http_status = res?.status ?? 500;
+    (entry.http_status >= 400 ? console.warn : console.log)("[ABSEN]", entry);
+  }
+}
+
+export default withLog("/api/absen", handler);

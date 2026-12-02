@@ -1,3 +1,4 @@
+import { withLog } from "../lib/withLog.js";
 // Halaman maintenance (HTML identik dengan worker.js). Aktifkan lewat vercel.maintenance.json (lihat README).
 export const config = { runtime: 'edge' };
 
@@ -70,7 +71,7 @@ const MAINTENANCE_HTML = `<!DOCTYPE html>
   
 </body></html>`;
 
-export default function handler(req) {
+function handler(req) {
   const path = new URL(req.url).pathname;
 
   // Health check endpoint (sama seperti worker)
@@ -91,3 +92,5 @@ export default function handler(req) {
     headers: { 'Content-Type': 'text/html; charset=utf-8' }
   });
 }
+
+export default withLog("/api/maintenance", handler);

@@ -10,5 +10,8 @@
   "scripts": {
     "dev": "vercel dev",
     "deploy": "vercel --prod"
+  },
+  "dependencies": {
+    "@vercel/functions": "^3.12.0"
   }
 }
