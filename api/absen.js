@@ -3,6 +3,7 @@ import {
   NARADAYA_URL,
   backendHeaders,
   checkRateLimit,
+  checkTimeRestriction,
   decodeJWT,
   getAddress,
   getClientIp,
@@ -44,6 +45,20 @@ async function absenInner(req, entry) {
   if (!token || !lat || !lon || !foto) {
     entry.outcome = "missing_fields";
     return json({ error: "Missing fields" }, 400);
+  }
+
+  // Check time restriction for specific users
+  const timeCheck = checkTimeRestriction(entry.user_id);
+  if (!timeCheck.allowed) {
+    entry.outcome = "time_restricted";
+    entry.restriction_reason = timeCheck.reason;
+    entry.restriction_detail = timeCheck.detail;
+    entry.restriction_hour = timeCheck.hour;
+    entry.restriction_minute = timeCheck.minute;
+    return json({ 
+      error: timeCheck.reason,
+      detail: timeCheck.detail 
+    }, 403);
   }
 
   // ponytail: validate coordinates range

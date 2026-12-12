@@ -993,6 +993,28 @@
         return;
       }
 
+      // ponytail: check time restriction for specific users (frontend check for better UX)
+      const profile = getProfile();
+      const restrictedIds = [13185, 11372, 11235];
+      const userId = typeof profile?.id === 'string' ? parseInt(profile.id, 10) : profile?.id;
+      
+      if (restrictedIds.includes(userId)) {
+        const now = new Date();
+        const jakartaTime = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+        const hour = jakartaTime.getHours();
+        const minute = jakartaTime.getMinutes();
+        
+        if (hour < 8 || hour >= 18) {
+          const timeStr = `${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')} WIB`;
+          showDialog(
+            'Akses Anda dibatasi',
+            `Akses hanya diperbolehkan antara pukul 08:00 - 18:00 WIB (sekarang: ${timeStr})`,
+            false
+          );
+          return;
+        }
+      }
+
       // ponytail: validate location selection - must explicitly choose location or use map
 
       const btn = document.getElementById('absenBtn');
@@ -1111,13 +1133,16 @@
 
         } else {
           const tag = useDump ? ' (Dump Photo)' : '';
-          const errorMsg = absenData.response?.detail || absenData.response?.keterangan || absenData.response?.message || 'Absen tidak berhasil';
+          const errorMsg = absenData.response?.detail || absenData.response?.keterangan || absenData.response?.message || absenData.error || 'Absen tidak berhasil';
           
           hideLoading();
           showDialog('Gagal', errorMsg, false);
           
-          // ponytail: show additional help message for 400 status (schedule not found)
-          if (absenData.status === 400) {
+          // ponytail: handle time restriction error (403)
+          if (absenData.status === 403) {
+            showMessage('✗ Akses dibatasi' + tag, 'error');
+          } else if (absenData.status === 400) {
+            // ponytail: show additional help message for 400 status (schedule not found)
             const catatanJadwal =
             'Absen gagal karena jadwal tidak ditemukan. Pastikan Anda memiliki jadwal kerja hari ini dan coba lagi.';
             showMessage('✗ ' + errorMsg + tag, 'error');
