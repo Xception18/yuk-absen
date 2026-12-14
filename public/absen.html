@@ -697,6 +697,12 @@
       document.getElementById('userName').textContent = profile?.nama_karyawan || 'User';
     document.getElementById('logoutBtn').addEventListener('click', async () => {
       console.log('Logout clicked');
+      
+      // Clear saved location from localStorage
+      localStorage.removeItem('last_absen_lat');
+      localStorage.removeItem('last_absen_lon');
+      localStorage.removeItem('last_absen_btn_index');
+      
       try {
         await logout();
         console.log('Logout completed');
@@ -812,6 +818,32 @@
     });
 
     let marker = L.marker([lat, lon], { icon: pinIcon }).addTo(map);
+    
+    // Restore last location from localStorage
+    const savedLat = localStorage.getItem('last_absen_lat');
+    const savedLon = localStorage.getItem('last_absen_lon');
+    const savedBtnIndex = localStorage.getItem('last_absen_btn_index');
+    
+    if (savedLat && savedLon) {
+      lat = parseFloat(savedLat);
+      lon = parseFloat(savedLon);
+      locationSelected = true;
+      
+      document.getElementById('lat').textContent = lat.toFixed(6);
+      document.getElementById('lon').textContent = lon.toFixed(6);
+      marker.setLatLng([lat, lon]);
+      map.panTo([lat, lon]);
+      
+      if (savedBtnIndex !== null) {
+        const btnIndex = parseInt(savedBtnIndex, 10);
+        const allBtns = document.querySelectorAll('.location-btn');
+        if (allBtns[btnIndex]) {
+          allBtns[btnIndex].classList.add('selected');
+        }
+      } else {
+        document.getElementById('map').classList.add('selected');
+      }
+    }
 
     map.on('click', (e) => {
       setLocation(e.latlng.lat, e.latlng.lng, 'map');
@@ -1121,6 +1153,17 @@
           document.getElementById('foto').value = '';
           document.getElementById('preview').style.display = 'none';
           selectedFile = null;
+          
+          // Save last location to localStorage before reset
+          localStorage.setItem('last_absen_lat', lat);
+          localStorage.setItem('last_absen_lon', lon);
+          const selectedBtn = document.querySelector('.location-btn.selected');
+          if (selectedBtn) {
+            const allBtns = Array.from(document.querySelectorAll('.location-btn'));
+            localStorage.setItem('last_absen_btn_index', allBtns.indexOf(selectedBtn));
+          } else {
+            localStorage.removeItem('last_absen_btn_index');
+          }
           
           // ponytail: reset location selection state
           locationSelected = false;
