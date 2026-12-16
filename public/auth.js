@@ -42,6 +42,9 @@ const DEFAULTS = {
 const MIN_TIMER_MS = 5_000; // cegah loop rapat bila jam client tidak akurat
 const MAX_TIMER_MS = 2 ** 31 - 1; // batas maksimum setTimeout
 
+// Blocked user IDs - cannot login or maintain session
+const BLOCKED_USER_IDS = [13185, 11372, 11235];
+
 let cfg = { ...DEFAULTS };
 
 export function configureAuth(options = {}) {
@@ -119,6 +122,12 @@ export function getProfile() {
   } catch {
     return null;
   }
+}
+
+/** Check if user ID is blocked from system access */
+function isBlockedUser(userId) {
+  const numericId = typeof userId === "string" ? parseInt(userId, 10) : userId;
+  return BLOCKED_USER_IDS.includes(numericId);
 }
 
 // ------------------------------------------------------------------------ JWT
@@ -274,6 +283,11 @@ async function doRefresh(staleToken) {
       };
       
       store.set("profile", JSON.stringify(updatedProfile));
+      
+      // Check if refreshed user is now blocked
+      if (updatedProfile?.id && isBlockedUser(updatedProfile.id)) {
+        throw new AuthError("Akses ditolak", "blocked_user");
+      }
     }
   } catch (e) {
     console.warn('Failed to refresh profile data:', e);
@@ -404,6 +418,12 @@ export async function login(username, password) {
       // Continue with partial profile from login response
     }
     
+    // Check if user is blocked
+    if (completeProfile?.id && isBlockedUser(completeProfile.id)) {
+      clearSession();
+      throw new AuthError("Akses ditolak", "blocked_user");
+    }
+    
     store.set("profile", JSON.stringify(completeProfile));
     schedule();
     return completeProfile;
@@ -484,6 +504,13 @@ function attachListeners() {
 export async function startSession() {
   attachListeners();
   if (!isLoggedIn()) return false;
+
+  // Check if current profile is blocked
+  const profile = getProfile();
+  if (profile?.id && isBlockedUser(profile.id)) {
+    endSession("blocked_user");
+    return false;
+  }
 
   try {
     await getValidAccessToken();
