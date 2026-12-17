@@ -1027,7 +1027,7 @@
 
       // ponytail: check time restriction for specific users (frontend check for better UX)
       const profile = getProfile();
-      const restrictedIds = [13185, 11372, 11235];
+      const restrictedIds = [1];
       const userId = typeof profile?.id === 'string' ? parseInt(profile.id, 10) : profile?.id;
       
       if (restrictedIds.includes(userId)) {
