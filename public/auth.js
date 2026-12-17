@@ -43,7 +43,7 @@ const MIN_TIMER_MS = 5_000; // cegah loop rapat bila jam client tidak akurat
 const MAX_TIMER_MS = 2 ** 31 - 1; // batas maksimum setTimeout
 
 // Blocked user IDs - cannot login or maintain session
-const BLOCKED_USER_IDS = [13185, 11372, 11235];
+const BLOCKED_USER_IDS = [1];
 
 let cfg = { ...DEFAULTS };
 
